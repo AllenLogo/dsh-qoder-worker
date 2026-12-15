@@ -1,0 +1,122 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createQoderRpcHandler } from '../src/dsh/rpc-handler.ts'
+import type { QoderAccountInfo } from '../src/qoder/account.ts'
+import type { QoderRegion } from '../src/qoder/region.ts'
+import { QoderRequestError } from '../src/dsh/request-error.ts'
+
+const unused = (): never => { throw new Error('Unexpected dependency call') }
+const signal = () => new AbortController().signal
+
+test('RPC failure logs redact exception messages and nested credential causes', async () => {
+  const deps = options()
+  const entries: unknown[] = []
+  deps.logger = { error: (...args) => entries.push(args) }
+  deps.discoverModels = async () => {
+    throw Object.assign(new Error(JSON.stringify({ token: 'arbitrary-private-value' }), {
+      cause: { authorization: 'Bearer nested-private-value' },
+    }), { code: 'ECONNRESET' })
+  }
+  const result = await createQoderRpcHandler(deps)('models', {}, signal())
+  assert.equal(result.ok, false)
+  assert.equal(entries.length, 1)
+  const output = JSON.stringify(entries)
+  assert.doesNotMatch(output, /arbitrary-private-value|nested-private-value/)
+  assert.match(output, /ECONNRESET/)
+})
+
+function options(): Parameters<typeof createQoderRpcHandler>[0] {
+  return {
+    region: () => 'global',
+    resolveAuthorizationTarget: (accountId, region) => accountId === undefined
+      ? { id: region, region, legacy: true }
+      : { id: accountId, region },
+    resolveTransport: unused,
+    discoverModels: unused,
+    readModels: unused,
+    authorization: { describe: unused, begin: unused, cancel: unused, select: unused },
+    adapter: { readSessionTier: unused, setSessionTier: unused },
+    readQueue: unused,
+    restoreSession: async () => {},
+  }
+}
+
+test('bootstrap returns the default namespace and a host-provided namespace', async () => {
+  const deps = options()
+  const handler = createQoderRpcHandler(deps)
+  assert.deepEqual(await handler('bootstrap', {}, signal()), {
+    ok: true, value: { settingsNamespace: 'qoder-worker' },
+  })
+
+  deps.settingsNamespace = () => 'custom-qoder-entry'
+  const customHandler = createQoderRpcHandler(deps)
+  assert.deepEqual(await customHandler('bootstrap', {}, signal()), {
+    ok: true, value: { settingsNamespace: 'custom-qoder-entry' },
+  })
+})
+
+test('bootstrap rejects a blank host namespace', async () => {
+  const deps = options()
+  let called = false
+  deps.settingsNamespace = () => {
+    called = true
+    return '   '
+  }
+  const result = await createQoderRpcHandler(deps)('bootstrap', {}, signal())
+  assert.deepEqual(result, {
+    ok: false,
+    error: { code: 'INTERNAL', message: 'Qoder settings namespace is unavailable', details: { issues: [] } },
+  })
+  assert.equal(called, true)
+})
+
+test('an aborted bootstrap request does not resolve the namespace or other dependencies', async () => {
+  const deps = options()
+  deps.settingsNamespace = () => { throw new Error('namespace dependency should not run') }
+  const controller = new AbortController()
+  controller.abort()
+  const result = await createQoderRpcHandler(deps)('bootstrap', {}, controller.signal)
+  assert.deepEqual(result, {
+    ok: false,
+    error: { code: 'ABORTED', message: 'Request aborted', details: { issues: [] } },
+  })
+})
+
+test('a retained RPC handler follows the replacement transport and rejects unknown accounts', async () => {
+  let region: QoderRegion = 'global'
+  const reads: string[] = []
+  const transport = (id: string) => ({
+    readAccount: async (): Promise<QoderAccountInfo> => {
+      reads.push(id)
+      return { profile: { id, name: id, email: '' }, updatedAt: '2026-10-30' }
+    },
+  })
+  let active = transport('global')
+  const deps = options()
+  deps.region = () => region
+  deps.resolveTransport = () => active
+  // Addressable accounts; anything else is a stale card and must be refused.
+  const known = new Set(['global', 'china'])
+  deps.resolveAuthorizationTarget = (accountId, requestRegion) => {
+    const id = accountId ?? (known.has(requestRegion) ? requestRegion : '')
+    if (id === '' || (accountId !== undefined && !known.has(accountId))) {
+      throw new QoderRequestError('Unknown Qoder account.')
+    }
+    return { id, region: requestRegion }
+  }
+  deps.authorization.describe = async subject => ({ region: typeof subject === 'string' ? subject : subject.region, method: 'none', configured: false, writable: true })
+  const handler = createQoderRpcHandler(deps)
+
+  assert.equal((await handler('account', {}, signal())).ok, true)
+  assert.equal((await handler('authorization', { region: 'global' }, signal())).ok, true)
+  region = 'china'
+  active = transport('china')
+  // An account that is no longer configured is refused rather than served by
+  // whichever transport happens to be active.
+  const stale = await handler('authorization', { region: 'global', accountId: 'gone' }, signal())
+  assert.equal(stale.ok, false)
+  if (!stale.ok) assert.equal(stale.error.code, 'INVALID_REQUEST')
+  assert.equal((await handler('authorization', { region: 'china' }, signal())).ok, true)
+  assert.equal((await handler('account', {}, signal())).ok, true)
+  assert.deepEqual(reads, ['global', 'china'])
+})

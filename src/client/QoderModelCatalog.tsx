@@ -1,0 +1,208 @@
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react'
+import { IconChevronDownOutlineRegular, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  contextTiersOf,
+  formatContextTokens,
+  resolveContextTier,
+  type QoderCatalogModel,
+} from '../qoder/catalog.ts'
+import {
+  type QoderCredentialOperations,
+  type QoderCredentialInjected,
+} from './credential-operations.ts'
+import type { QoderRegion } from '../qoder/region.ts'
+import { renderQoderModelRate } from './QoderModelLabel.tsx'
+import { QoderModelCatalogEditor } from './model-catalog-editor.ts'
+import css from './QoderCredentialCard.module.css'
+
+interface QoderModelCatalogProps extends Pick<QoderCredentialInjected, 't'> {
+  region: QoderRegion
+  /** The account whose catalog this list edits. */
+  accountId?: string
+  operations: Pick<QoderCredentialOperations, 'getCatalogEditor' | 'refreshCatalog' | 'editCatalog' | 'subscribeCatalog'>
+  models: QoderCatalogModel[]
+  disabled: boolean
+  fetchDisabled?: boolean
+  hideTitle?: boolean
+}
+
+/** The key resets directory state whenever the active Qoder service region changes. */
+export function QoderModelCatalog(props: QoderModelCatalogProps) {
+  // The key resets directory state when the region changes, and again when a second
+  // account in that region takes over the list.
+  const key = props.accountId === undefined ? props.region : `${props.accountId}:${props.region}`
+  return <RegionModelCatalog key={key} {...props} />
+}
+
+function RegionModelCatalog({ operations, models, region, accountId, disabled, fetchDisabled, hideTitle, t }: QoderModelCatalogProps) {
+  const [editor] = useState(() => operations.getCatalogEditor?.(region, models, accountId)
+    ?? new QoderModelCatalogEditor(region, models, operations, accountId))
+  const [openTierModelId, setOpenTierModelId] = useState<string>()
+  const [openImageModelId, setOpenImageModelId] = useState<string>()
+  const snapshot = useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot)
+  useLayoutEffect(() => {
+    editor.activate()
+    return () => editor.dispose()
+  }, [editor])
+  useLayoutEffect(() => {
+    editor.replaceModels(models)
+  }, [editor, models])
+  const fetching = snapshot.pending === 'discovering' || snapshot.status?.refreshing === true
+  // A status that has not arrived yet must not disable the button: that turned a quiet
+  // status stream into a permanently unusable control.
+  const locked = fetching || snapshot.refreshRequested
+  const failure = snapshot.failure ?? (snapshot.status?.failure === 'save' ? 'modelsUpdateNotSaved'
+    : snapshot.status?.failure === 'fetch' ? 'modelsFetchFailed' : undefined)
+  // The reason belongs next to the verdict: "could not fetch" alone cannot distinguish a
+  // missing credential from an expired sign-in or an empty upstream answer.
+  const reason = snapshot.status?.message
+
+  return (
+    <section className={css.modelCatalog} aria-label={t('modelsTitle')} aria-busy={fetching}>
+      <div className={hideTitle ? css.modelCatalogHeadCompact : css.modelCatalogHead}>
+        {!hideTitle ? (
+          <div>
+            <strong className={css.modelCatalogTitle}>{t('modelsTitle')}</strong>
+            <p className={css.modelCatalogMeta}>{t('modelsEnabled', { count: snapshot.viewModels.filter(model => model.enabled !== false).length })}</p>
+          </div>
+        ) : null}
+        <button
+          type="button"
+          className={css.linkButton}
+          disabled={disabled || locked || Boolean(fetchDisabled)}
+          onClick={() => { if (!disabled && !fetchDisabled) void editor.discover() }}
+        >
+          <span aria-live="polite">{fetching ? t('modelsUpdating') : t('modelsFetch')}</span>
+        </button>
+      </div>
+      {snapshot.savingChanges ? (
+        <ModelSaveStatus t={t} />
+      ) : snapshot.hasPendingChanges && snapshot.status?.refreshing ? (
+        <span className={css.modelCatalogMeta} role="status">{t('modelWaitingForCatalog')}</span>
+      ) : null}
+      {failure && !fetching ? <p className={css.error} role="alert">{t(failure)}</p> : null}
+      {reason && !fetching ? <p className={css.modelCatalogMeta}>{t('modelsFailureReason', { message: reason })}</p> : null}
+      <div className={css.modelList}>
+        {snapshot.viewModels.map(model => {
+          const missing = model.missingFromCatalog === true
+          const rate = renderQoderModelRate(model, t)
+          const enabled = model.enabled !== false
+          const tiers = contextTiersOf(model)
+          const fallbackTier = tiers.find(tier => tier.isDefault) ?? tiers[tiers.length - 1]
+          const selectedTier = resolveContextTier(model)?.key ?? fallbackTier?.key
+          const selectedTierOption = tiers.find(tier => tier.key === selectedTier)
+          const tierDisabled = disabled || locked || !enabled
+          const tierLabel = (tier: typeof tiers[number]) => tier.isDefault
+            ? `${formatContextTokens(tier.tokenCount)}${t('contextTierDefaultSuffix')}`
+            : formatContextTokens(tier.tokenCount)
+          return (
+            <div className={css.modelChoice} key={model.id}>
+              <div className={css.modelChoiceHead}>
+                <label className={css.modelChoiceLabel}>
+                  <input
+                    type="checkbox"
+                    checked={enabled}
+                    disabled={disabled || locked}
+                    onChange={event => {
+                      if (!disabled && !locked) void editor.edit({ action: 'toggle', id: model.id, enabled: event.currentTarget.checked })
+                    }}
+                  />
+                  <span className={css.modelName}>
+                    <span className={css.modelChoiceName}>{model.name}</span>
+                    {rate === null ? null : <span className={css.modelRate}>{rate}</span>}
+                    {missing ? <span className={css.modelMissing}>{t('modelMissingFromCatalog')}</span> : null}
+                  </span>
+                </label>
+                <div className={css.modelActions}>
+                  {missing && !enabled ? (
+                    <button type="button" className={css.modelDelete} disabled={disabled || locked}
+                      onClick={() => { void editor.edit({ action: 'delete', id: model.id }) }}>
+                      {t('modelDelete')}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+              <div className={css.modelDetails}>
+                <div className={css.modelMetadata}>
+                  <code>{model.id}</code>
+                  {/* Manual image choice: the discovered flag is advisory, so the
+                      operator can declare what this account's model really accepts. */}
+                  <Menu
+                    open={openImageModelId === model.id && !disabled && !locked}
+                    onClose={() => { setOpenImageModelId(undefined) }}
+                    items={([
+                      { id: 'auto', label: t('imageCapabilityAuto') },
+                      { id: 'yes', label: t('imageCapabilityYes') },
+                      { id: 'no', label: t('imageCapabilityNo') },
+                    ])}
+                    selectedId={model.imageCapability ?? 'auto'}
+                    onSelect={key => {
+                      setOpenImageModelId(undefined)
+                      if (disabled || locked) return
+                      const capability = key === 'auto' || key === 'yes' || key === 'no' ? key : undefined
+                      if (capability === undefined || capability === (model.imageCapability ?? 'auto')) return
+                      void editor.edit({ action: 'setImageCapability', id: model.id, capability })
+                    }}
+                    align="start"
+                    portal
+                    anchor={(
+                      <button type="button" className={css.modelTierSelect}
+                        aria-label={`${model.name} ${t('imageCapabilityLabel')}`}
+                        aria-haspopup="menu" aria-expanded={openImageModelId === model.id && !disabled && !locked}
+                        disabled={disabled || locked}
+                        onClick={() => { if (!disabled && !locked) setOpenImageModelId(openImageModelId === model.id ? undefined : model.id) }}>
+                        <span>{t(model.imageCapability === 'yes' ? 'imageCapabilityYes'
+                          : model.imageCapability === 'no' ? 'imageCapabilityNo' : 'imageCapabilityAuto')}</span>
+                        <IconChevronDownOutlineRegular size={14} aria-hidden="true" />
+                      </button>
+                    )}
+                  />
+                </div>
+                {tiers.length > 1
+                  ? (
+                    <div className={css.modelTier}>
+                      <Menu
+                        open={openTierModelId === model.id && !tierDisabled}
+                        onClose={() => { setOpenTierModelId(undefined) }}
+                        items={tiers.map(tier => ({ id: tier.key, label: tierLabel(tier) }))}
+                        selectedId={selectedTier}
+                        onSelect={key => {
+                          setOpenTierModelId(undefined)
+                          if (!tierDisabled && key !== selectedTier && tiers.some(tier => tier.key === key)) {
+                            void editor.edit({ action: 'selectTier', id: model.id, tierKey: key })
+                          }
+                        }}
+                        align="start"
+                        portal
+                        anchor={(
+                          <button type="button" className={css.modelTierSelect}
+                            aria-label={`${model.name} ${t('contextTierLabel')}`}
+                            aria-haspopup="menu" aria-expanded={openTierModelId === model.id && !tierDisabled}
+                            disabled={tierDisabled}
+                            onClick={() => { if (!tierDisabled) setOpenTierModelId(openTierModelId === model.id ? undefined : model.id) }}>
+                            <span>{selectedTierOption ? tierLabel(selectedTierOption) : ''}</span>
+                            <IconChevronDownOutlineRegular size={14} aria-hidden="true" />
+                          </button>
+                        )}
+                      />
+                    </div>
+                  )
+                  : null}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
+function ModelSaveStatus({ t }: Pick<QoderCredentialInjected, 't'>) {
+  const [showSaving, setShowSaving] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setShowSaving(true), 500)
+    return () => clearTimeout(timer)
+  }, [])
+
+  return showSaving ? <span className={css.modelCatalogMeta} role="status">{t('saving')}</span> : null
+}

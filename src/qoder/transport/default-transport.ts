@@ -1,0 +1,327 @@
+/** Deep module owning all communication with Qoder. */
+
+import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
+import { QoderAuthManager } from './auth.ts'
+import type { QoderCatalogModel } from '../catalog.ts'
+import { regionOf, type QoderRegion, type QoderRegionArg } from '../region.ts'
+import { QoderLlmError } from '../errors.ts'
+import type { QoderLogger } from './logging.ts'
+import { fetchQoderModels } from './catalog-reader.ts'
+import {
+  defaultResponseHeaderTimeoutMs,
+  opaqueCredentialKey,
+  retryMetadataRead,
+  SingleFlight,
+} from './request.ts'
+import { translateQoderMessages, validateQoderRequestShape } from './wire/prepare.ts'
+import { QoderImageUploader } from './image-upload.ts'
+import { QoderUsageReader } from './account-reader.ts'
+import { searchImages, generateImage, validateImageSearch, validateImageGeneration, type ImageToolDependencies } from './image-tools.ts'
+import type { QoderImageSearchRequest, QoderImageSearchResult, QoderImageGenerationRequest, QoderImageGenerationResult } from '../images.ts'
+import { QoderSearchClient } from './search.ts'
+import type { WebSearchRequest, WebSearchResult } from '@deepseek-ai/dsh-web'
+import type { QoderAccountInfo } from '../account.ts'
+import type { QoderModelTransport, QoderTransport, QoderTransportOptions } from './index.ts'
+import { streamQoderChat } from './chat.ts'
+import { QoderBrowserAuthorization } from './browser-authorization.ts'
+import type { QoderCredentialLease } from '../authorization.ts'
+import type { CosyCredentials } from './wire/cosy.ts'
+import { streamModelServerChat } from './model-server.ts'
+import { defaultRequestCompression, defaultRequestCompressionMinChars, defaultRequestCompressionLevel } from './request-compression.ts'
+import { retainQoderBusiness } from './business-finish.ts'
+import { getMachineId, qoderMachineIdPaths } from './machine-id.ts'
+import type { QoderHostRun } from '../turn.ts'
+import { QoderCheckInClient } from './checkin.ts'
+import type { QoderCheckInResult } from './checkin.ts'
+
+export const defaultStreamIdleTimeoutMs = 5 * 60 * 1000
+
+function aborted(message: string): QoderLlmError {
+  return new QoderLlmError(message, 'ABORTED')
+}
+
+export class DefaultQoderTransport implements QoderTransport {
+  readonly authorization: QoderBrowserAuthorization
+  private readonly resolveCredential: QoderTransportOptions['resolveCredential']
+  private readonly resolveMachineId: NonNullable<QoderTransportOptions['resolveMachineId']>
+  private readonly outerProviders?: readonly string[]
+  private readonly includeEnterpriseByok?: boolean
+  private readonly region: QoderRegionArg
+  private readonly requestCompression: boolean
+  private readonly requestCompressionMinChars: number
+  private readonly requestCompressionLevel: number
+  private readonly modelTransport: QoderModelTransport
+  private readonly resolvePat: () => Promise<string>
+  private readonly fetchImpl: typeof fetch
+  private readonly logger?: QoderLogger
+  private readonly streamIdleTimeoutMs: number
+  private readonly responseHeaderTimeoutMs: number
+  private readonly metadataTimeoutMs?: number
+  private readonly auth: QoderAuthManager
+  private readonly usage: QoderUsageReader
+  private readonly modelFlights = new SingleFlight<readonly QoderCatalogModel[]>()
+  private readonly attachments?: Pick<AttachmentStore, 'imageLimits' | 'readImageRequest'>
+  private readonly imageUploader: QoderImageUploader
+  private readonly credentialLeases = new WeakMap<CosyCredentials, QoderCredentialLease>()
+  private readonly preserveThinking?: boolean
+  private readonly replaceSystemPrompt?: boolean
+  private readonly modelQueueMaxWaitMs?: number
+  private readonly onQueueUpdate: QoderTransportOptions['onQueueUpdate']
+  private readonly onModelRefusal: QoderTransportOptions['onModelRefusal']
+  private readonly captureQueueLeaseOwner: QoderTransportOptions['captureQueueLeaseOwner']
+
+  constructor(options: QoderTransportOptions) {
+    this.modelQueueMaxWaitMs = options.modelQueueMaxWaitMs
+    this.onQueueUpdate = options.onQueueUpdate
+    this.onModelRefusal = options.onModelRefusal
+    this.captureQueueLeaseOwner = options.captureQueueLeaseOwner
+    this.region = options.region
+    this.requestCompression = options.requestCompression ?? defaultRequestCompression
+    this.requestCompressionMinChars = options.requestCompressionMinChars ?? defaultRequestCompressionMinChars
+    this.requestCompressionLevel = options.requestCompressionLevel ?? defaultRequestCompressionLevel
+    this.modelTransport = options.modelTransport ?? 'legacy'
+    this.resolvePat = options.resolvePat
+    this.resolveCredential = options.resolveCredential
+    this.resolveMachineId = options.resolveMachineId ?? (() => getMachineId(qoderMachineIdPaths(regionOf(this.region))))
+    this.outerProviders = options.outerProviders?.slice()
+    this.includeEnterpriseByok = options.includeEnterpriseByok
+    this.authorization = new QoderBrowserAuthorization(options)
+    this.fetchImpl = options.fetch ?? globalThis.fetch
+    this.logger = options.logger
+    this.logger?.debug?.('[Qoder Transport] Request compression configuration', {
+      implementation: 'zstd-v1', node: process.version,
+      requestCompression: this.requestCompression,
+      requestCompressionMinChars: this.requestCompressionMinChars,
+      requestCompressionLevel: this.requestCompressionLevel,
+    })
+    this.streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? defaultStreamIdleTimeoutMs
+    this.responseHeaderTimeoutMs = options.responseHeaderTimeoutMs ?? defaultResponseHeaderTimeoutMs
+    this.metadataTimeoutMs = options.metadataTimeoutMs
+    this.attachments = options.attachments
+    this.preserveThinking = options.preserveThinking
+    this.replaceSystemPrompt = options.replaceSystemPrompt
+    this.auth = new QoderAuthManager({
+      fetch: this.fetchImpl,
+      logger: this.logger,
+      region: this.region,
+      resolveMachineId: this.resolveMachineId,
+      resolveMachineIdentity: options.resolveMachineIdentity,
+      resolveMachineToken: options.resolveMachineToken,
+    })
+    this.usage = new QoderUsageReader({
+      authService: this.auth,
+      fetch: this.fetchImpl,
+      logger: this.logger,
+      region: this.region,
+      timeoutMs: this.metadataTimeoutMs,
+    })
+    this.imageUploader = new QoderImageUploader({
+      fetch: this.fetchImpl,
+      logger: this.logger,
+      region: this.region,
+      ...options.imageUploadTimeoutMs === undefined ? {} : { timeoutMs: options.imageUploadTimeoutMs },
+      ...options.imageUrlCacheTtlMs === undefined ? {} : { cacheTtlMs: options.imageUrlCacheTtlMs },
+      refreshCredentials: async (rejected, signal) => {
+        const lease = rejected && this.credentialLeases.get(rejected)
+        if (!lease) throw aborted('Qoder image credentials are no longer available.')
+        return lease.resolve(signal, rejected.authToken)
+      },
+    })
+  }
+
+  stream(options: GenerateOptions, model?: QoderCatalogModel): AsyncIterable<StreamChunk> {
+    return this.generate(options, model)
+  }
+
+  async discoverModels(signal?: AbortSignal): Promise<readonly QoderCatalogModel[]> {
+    const lease = await this.lease(signal)
+    const key = lease.key
+    return this.modelFlights.run(
+      key,
+      signal,
+      async (sharedSignal) => {
+        const credentials = await lease.resolve(sharedSignal)
+        const read = (resolved: CosyCredentials) => retryMetadataRead(sharedSignal, () => fetchQoderModels(resolved, {
+          fetch: this.fetchImpl,
+          signal: sharedSignal,
+          logger: this.logger,
+          region: this.region,
+          timeoutMs: this.metadataTimeoutMs,
+          outerProviders: this.outerProviders,
+          includeEnterpriseByok: this.includeEnterpriseByok,
+        }))
+        try { return await read(credentials) } catch (error) {
+          if (!(error instanceof QoderLlmError) || error.code !== 'AUTH') throw error
+          return read(await lease.resolve(sharedSignal, credentials.authToken))
+        }
+      },
+      () => aborted('Qoder model discovery was aborted.'),
+    )
+  }
+
+  /**
+   * Claim today's daily benefit through this account's own deployment.
+   *
+   * Delegated here rather than to the caller because the check-in authorizes with
+   * the job token this transport already caches, and because the campaign routes are
+   * resolved from the same deployment as every other request.
+   */
+  async checkIn(signal?: AbortSignal): Promise<QoderCheckInResult> {
+    const lease = await this.lease(signal)
+    const credentials = await lease.resolve(signal)
+    const client = new QoderCheckInClient({
+      fetch: this.fetchImpl,
+      region: this.region,
+      logger: this.logger,
+      timeoutMs: this.metadataTimeoutMs,
+    })
+    try {
+      return await client.checkIn(credentials, signal)
+    } catch (error) {
+      if (!(error instanceof QoderLlmError) || error.code !== 'AUTH') throw error
+      // A rejected job token is retried once with a rotated credential.
+      return await client.checkIn(await lease.resolve(signal, credentials.authToken), signal)
+    }
+  }
+
+  async readAccount(options?: { force?: boolean; signal?: AbortSignal }): Promise<QoderAccountInfo> {
+    const lease = await this.lease(options?.signal)
+    return this.usage.readWithCredentials(lease.key, signal => lease.resolve(signal), {
+      ...options,
+      refresh: (rejected, signal) => lease.resolve(signal, rejected.authToken),
+    })
+  }
+
+  async searchWeb(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult> {
+    const lease = await this.lease(signal)
+    const client = new QoderSearchClient({ fetch: this.fetchImpl, logger: this.logger, region: this.region,
+      resolveCredentials: async nextSignal => {
+        return lease.resolve(nextSignal)
+      },
+      refreshCredentials: (rejected, nextSignal) => lease.resolve(nextSignal, rejected.authToken),
+    })
+    return client.search(request, signal)
+  }
+
+  async searchImages(request: QoderImageSearchRequest, signal?: AbortSignal): Promise<QoderImageSearchResult> {
+    validateImageSearch(request)
+    let lease: QoderCredentialLease | undefined
+    return searchImages(request, { fetch: this.fetchImpl, region: this.region, logger: this.logger,
+      resolveCredentials: async nextSignal => { lease = await this.lease(nextSignal); return lease.resolve(nextSignal) },
+      refreshCredentials: (rejected, nextSignal) => lease!.resolve(nextSignal, rejected.authToken),
+    }, signal)
+  }
+
+  async generateImage(request: QoderImageGenerationRequest, signal?: AbortSignal): Promise<QoderImageGenerationResult> {
+    validateImageGeneration(request)
+    const hostRun = request.hostRun ?? (request.sessionId === undefined ? undefined : this.captureQueueLeaseOwner?.(request.sessionId)?.run)
+    return generateImage({ ...request, hostRun }, await this.imageToolDependencies(signal, hostRun), signal)
+  }
+
+  private async imageToolDependencies(signal?: AbortSignal, hostRun?: QoderHostRun): Promise<ImageToolDependencies> {
+    const lease = await this.lease(signal)
+    return { fetch: this.fetchImpl, region: this.region, logger: this.logger,
+      resolveCredentials: nextSignal => lease.resolve(nextSignal),
+      refreshCredentials: (rejected, nextSignal) => lease.resolve(nextSignal, rejected.authToken),
+      assertDispatchAllowed: hostRun?.assertDispatchAllowed,
+      onBusinessRequest: request => retainQoderBusiness(hostRun, request, {
+        fetch: this.fetchImpl, region: this.region, logger: this.logger,
+        resolveCredentials: (nextSignal, rejectedToken) => lease.resolve(nextSignal, rejectedToken),
+      }),
+    }
+  }
+
+  private async requirePat(signal?: AbortSignal): Promise<string> {
+    if (signal?.aborted) throw aborted('Qoder request was aborted.')
+    const pat = (await this.resolvePat()).trim()
+    if (!pat) {
+      throw new QoderLlmError(
+        'Qoder Personal Access Token is missing. Configure Qoder in the Qoder settings page.',
+        'MISSING_CREDENTIAL',
+      )
+    }
+    if (signal?.aborted) throw aborted('Qoder request was aborted.')
+    return pat
+  }
+
+  private async lease(signal?: AbortSignal): Promise<QoderCredentialLease> {
+    if (signal?.aborted) throw aborted('Qoder request was aborted.')
+    const managed = await this.resolveCredential?.(signal)
+    if (managed) return { key: managed.key, resolve: async (nextSignal, rejectedToken) => {
+      const credentials = await managed.resolve(nextSignal, rejectedToken)
+      if (credentials.machineID) return credentials
+      const machineID = await this.resolveMachineId() || await getMachineId(qoderMachineIdPaths(regionOf(this.region)))
+      if (nextSignal?.aborted) throw aborted('Qoder request was aborted.')
+      return { ...credentials, machineID }
+    } }
+    const pat = await this.requirePat(signal)
+    return { key: opaqueCredentialKey(pat), resolve: async (nextSignal, rejectedToken) => {
+      const current = await this.auth.getCredentials(pat, nextSignal)
+      const credentials = rejectedToken !== undefined && current.authToken === rejectedToken
+        ? await this.auth.refreshCredentials(pat, current, nextSignal)
+        : current
+      if (credentials.machineID) return credentials
+      const machineID = await getMachineId(qoderMachineIdPaths(regionOf(this.region)))
+      if (nextSignal?.aborted) throw aborted('Qoder request was aborted.')
+      return { ...credentials, machineID }
+    } }
+  }
+
+  private async * generate(
+    options: GenerateOptions,
+    model?: QoderCatalogModel,
+  ): AsyncGenerator<StreamChunk> {
+    if (options.signal?.aborted) throw aborted('Request was aborted prior to generation.')
+    const queueOwner = options.sessionId === undefined ? undefined : this.captureQueueLeaseOwner?.(String(options.sessionId))
+
+    // Phase 1: static validation finishes before credential resolution or any
+    // provider I/O, so an unusable request never consumes a subscription.
+    validateQoderRequestShape(options, model, this.attachments)
+    // Phase 2: credentials, which the center image exchange must be able to sign with.
+    const lease = await this.lease(options.signal)
+    const credentials = await lease.resolve(options.signal)
+    this.credentialLeases.set(credentials, lease)
+    // Phase 3: read attachments, publish images, and assemble wire messages.
+    const messages = await translateQoderMessages(options, this.attachments, {
+      uploader: this.imageUploader,
+      credentials,
+      preserveThinking: this.preserveThinking,
+      replaceSystemPrompt: this.replaceSystemPrompt,
+      onImagesTrimmed: counts => this.logger?.debug?.('[Qoder Stream] Trimmed request history images', counts),
+    })
+    // Image publication may have refreshed a rejected job token.
+    const chatCredentials = await lease.resolve(options.signal)
+    const stream = this.modelTransport === 'legacy' ? streamQoderChat : streamModelServerChat
+    yield* stream(options, model, chatCredentials, messages, {
+      fetch: this.fetchImpl,
+      logger: this.logger,
+      region: this.region,
+      requestCompression: this.requestCompression,
+      requestCompressionMinChars: this.requestCompressionMinChars,
+      requestCompressionLevel: this.requestCompressionLevel,
+      responseHeaderTimeoutMs: this.responseHeaderTimeoutMs,
+      streamIdleTimeoutMs: this.streamIdleTimeoutMs,
+      modelQueueMaxWaitMs: this.modelQueueMaxWaitMs,
+      onQueueUpdate: this.onQueueUpdate,
+      onRefusal: () => {
+        if (options.purpose !== undefined || options.sessionId === undefined || options.signal?.aborted) return
+        try { this.onModelRefusal?.(String(options.sessionId), queueOwner?.run) }
+        catch { this.logger?.warn?.('[Qoder Stream] Could not publish model refusal') }
+      },
+      hostRun: queueOwner?.run,
+      onBusinessRequest: options.purpose === undefined ? request => retainQoderBusiness(queueOwner?.run, request, {
+        fetch: this.fetchImpl, region: this.region, logger: this.logger,
+        resolveCredentials: (signal, rejectedToken) => lease.resolve(signal, rejectedToken),
+      }) : undefined,
+      onQueueLease: queueOwner?.retain,
+      resolveCredentials: async (refresh, signal) => {
+        const current = await lease.resolve(signal)
+        return refresh ? lease.resolve(signal, current.authToken) : current
+      },
+      refreshCredentials: async (rejected, signal) => {
+        return lease.resolve(signal, rejected.authToken)
+      },
+    })
+  }
+}

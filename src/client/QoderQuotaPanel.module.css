@@ -1,0 +1,175 @@
+/* Every colour here comes from a shell token, with a plain CSS keyword as the
+   fallback: an invented token silently renders the fallback, which is how a dark
+   panel ended up on a light theme. `Canvas` follows the page theme by itself. */
+.panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 1100;
+  box-sizing: border-box;
+  width: min(260px, calc(100vw - 24px));
+  padding: 10px 12px 8px;
+  border: 1px solid var(--dsw-alias-border-l1, rgba(127, 127, 127, 0.28));
+  border-radius: var(--dsw-radius-lg, 14px);
+  background: var(--dsw-specific-menu, Canvas);
+  box-shadow: var(--dsw-elevation-prominent, 0 8px 32px rgba(0, 0, 0, 0.22));
+  color: var(--dsw-alias-label-secondary, #444);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 8px;
+}
+
+.account {
+  flex: none;
+  max-width: 62%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary, CanvasText);
+}
+
+.plan {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary, #444);
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.14));
+}
+
+.sectionLabel {
+  margin: 8px 0 4px;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary, #8a8a8f);
+}
+
+.pools {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pool {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.poolName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary, #444);
+}
+
+.poolValue {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-primary, CanvasText);
+}
+
+.divider {
+  height: 1px;
+  margin: 10px 0 0;
+  background: var(--dsw-alias-border-l1, rgba(127, 127, 127, 0.28));
+}
+
+.tiers {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tier {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.tier:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.14));
+}
+
+.tier:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, #5686fe);
+  outline-offset: 1px;
+}
+
+.tier:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.tierSelected {
+  color: var(--dsw-alias-brand-primary, #5686fe);
+  font-weight: 500;
+}
+
+.tierTag {
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--dsw-alias-label-tertiary, #8a8a8f);
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.14));
+}
+
+.check {
+  margin-left: auto;
+}
+
+.error {
+  margin-top: 8px;
+  color: var(--dsw-alias-state-warn-primary, #ed6c02);
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.refresh {
+  appearance: none;
+  padding: 2px 8px;
+  border: 1px solid var(--dsw-alias-border-l1, rgba(127, 127, 127, 0.28));
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #444);
+  font: inherit;
+  cursor: pointer;
+}
+
+.refresh:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.14));
+  color: var(--dsw-alias-label-primary, CanvasText);
+}
+
+.refresh:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}

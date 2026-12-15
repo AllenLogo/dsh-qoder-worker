@@ -1,0 +1,51 @@
+/* Anchors the panel: it opens upward from the readout. */
+.root {
+  position: relative;
+  display: inline-flex;
+}
+
+/* Secondary composer text, matching the sibling connector readout
+   (dsh-connect-workbuddy): no border and no fill at rest, so a balance never
+   competes with the controls it sits between. Every colour is a shell token with a
+   plain CSS fallback — an invented token name silently paints the fallback. */
+.readout {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  max-width: 360px;
+  height: 18px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary, #8a8a8f);
+  cursor: pointer;
+}
+
+/* The row is a door to the panel, so the affordance appears on hover only. */
+.readout:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.14));
+  color: var(--dsw-alias-label-secondary, #444);
+}
+
+.readout:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, #5686fe);
+  outline-offset: 1px;
+}
+
+/* Only an account whose every reported pool is spent raises its voice. */
+.readout[data-exhausted='true'] {
+  color: var(--dsw-alias-state-warn-primary, #ed6c02);
+}
+
+/* Two credit pools can outgrow the composer row; the title keeps the full value. */
+.text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

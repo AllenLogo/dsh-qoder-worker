@@ -1,0 +1,5 @@
+# Keep release-age exceptions only for exact versions in the current lockfile.
+minimumReleaseAgeExclude:
+  - '@deepseek-ai/cordis-plugin-loader@1.0.5'
+  - '@deepseek-ai/cordis@4.0.4'
+  - '@deepseek-ai/schemastery@3.18.4'
