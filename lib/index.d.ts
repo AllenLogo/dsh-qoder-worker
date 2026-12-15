@@ -292,11 +292,13 @@ interface Config {
   /**
    * Accounts that each contribute their own provider route and model group.
    *
-   * Absent keeps the historical single-account behaviour, which continues to read
+   * Omitted keeps the historical single-account behaviour, which continues to read
    * the legacy managed credential and the shared `region` / `modelsByRegion`.
+   * An explicit empty array means no accounts are configured; it no longer
+   * revives the legacy account.
    */
   accounts?: QoderAccountConfig[];
-  /** Legacy single-account deployment, used when `accounts` is empty. */
+  /** Legacy single-account deployment, used only when `accounts` is absent. */
   region?: QoderRegion;
   /** Legacy single-account deployment's VPC instance. */
   vpcInstance?: string;

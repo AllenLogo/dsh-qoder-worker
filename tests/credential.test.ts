@@ -29,3 +29,15 @@ test('managed Qoder credential accepts provider-managed source names', async () 
   assert.equal(await resolveManagedQoderPat(provider('stored', 'memory')), 'stored')
   assert.equal(await resolveManagedQoderPat(provider('stored', 'vault')), 'stored')
 })
+
+test('named accounts never fall back to the legacy managed credential', async () => {
+  const seen: string[] = []
+  const credentials = {
+    resolve: async (ref: string) => {
+      seen.push(ref)
+      return ref === qoderCredentialRef ? { value: 'legacy-token', source: 'file' } : undefined
+    },
+  } as unknown as CredentialProvider
+  assert.equal(await resolveManagedQoderPat(credentials, { id: 'team' }), '')
+  assert.deepEqual(seen, ['QODER_PAT_TEAM'])
+})

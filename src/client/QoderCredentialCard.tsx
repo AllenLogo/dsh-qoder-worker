@@ -61,8 +61,11 @@ export function QoderCredentialCard({ operations, t, rpc, credentials, AccountsP
   // A multi-account profile owns its credentials per account, so the region-level
   // login block would describe a credential nothing reads any more — and it lists the
   // very tenant that already appears as an account row below it.
-  const accounts = snapshot.value?.accounts ?? []
-  if (accounts.length > 0) {
+  // An account-managed configuration always carries the `accounts` array,
+  // even when it is empty. Only an omitted field keeps the historical
+  // single-account region sign-in block.
+  const accounts = snapshot.value?.accounts
+  if (Array.isArray(accounts)) {
     return <section className={`${css.credential} ${css.credentialEditor}`} aria-label={t('accountConnectionTitle')}>
       {AccountsPanel === undefined || rpc === undefined || credentials === undefined
         ? null

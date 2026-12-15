@@ -111,7 +111,7 @@ export function accountTransportFactory(
     // The machine id is a local file keyed by the public region, not by tenant.
     resolveMachineIdentity: () => readQoderUmidCache(scope.region),
     resolvePat: resolvePat ?? (() => resolveManagedQoderPat(deps.ctx.credentials, { id: descriptor.id })),
-    resolveCredential: resolvePat ? undefined : signal => deps.authorization().lease(targetOf(descriptor), signal),
+    resolveCredential: resolvePat ? undefined : signal => deps.authorization().lease(targetOf(descriptor, descriptor.id === 'legacy'), signal),
     logger: deps.logger,
     attachments: deps.ctx.attachments,
     onQueueUpdate: deps.queueStatus.update,

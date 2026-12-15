@@ -43,11 +43,13 @@ export interface Config {
   /**
    * Accounts that each contribute their own provider route and model group.
    *
-   * Absent keeps the historical single-account behaviour, which continues to read
+   * Omitted keeps the historical single-account behaviour, which continues to read
    * the legacy managed credential and the shared `region` / `modelsByRegion`.
+   * An explicit empty array means no accounts are configured; it no longer
+   * revives the legacy account.
    */
   accounts?: QoderAccountConfig[]
-  /** Legacy single-account deployment, used when `accounts` is empty. */
+  /** Legacy single-account deployment, used only when `accounts` is absent. */
   region?: QoderRegion
   /** Legacy single-account deployment's VPC instance. */
   vpcInstance?: string
@@ -126,11 +128,11 @@ export const defaultCheckInMinute = 600
 export const Config: z<Config> = z.object({
   modelQueueMaxWaitMs: z.number().step(1).min(1).max(2_147_483_647).default(defaultModelQueueMaxWaitMs)
     .description('Maximum cumulative model queue wait in milliseconds; changes apply to new calls'),
-  accounts: z.array(accountSchema)
-    .description('Qoder accounts; each one contributes its own provider route and model group'),
+  accounts: z.array(accountSchema).default(undefined as unknown as QoderAccountConfig[])
+    .description('Qoder accounts; each one contributes its own provider route and model group. Omit for legacy single-account mode; an explicit empty list disables all accounts'),
   region: z.union(['global', 'china'] as const).default('global'),
   vpcInstance: z.string()
-    .description('Legacy single-account VPC instance; only used when no accounts are configured'),
+    .description('Legacy single-account VPC instance; only used when accounts is omitted'),
   providerDisplayName: z.string()
     .description('Selector name for the legacy single account; empty shows "Qoder"'),
   modelsByRegion: modelsByRegionSchema.default({}),
@@ -175,7 +177,7 @@ export function resolveModels(models: readonly QoderCatalogModel[] | undefined):
   })
 }
 
-/** Legacy single-account catalog lookup, kept for configurations without accounts. */
+/** Legacy single-account catalog lookup, kept for configurations with omitted accounts. */
 export function modelsFor(config: Config, region: QoderRegion): QoderCatalogModel[] {
   return resolveModels(config.modelsByRegion?.[region])
 }

@@ -25,7 +25,7 @@ import { QODER_PROVIDER_ID } from './provider.ts'
 import { bindQoderSearch } from './search-provider.ts'
 import { QoderCatalogLifecycle } from './catalog-lifecycle.ts'
 import type { QoderCatalogModel } from '../qoder/catalog.ts'
-import { resolveManagedQoderPat } from './credential.ts'
+import { managedQoderCredentialRef, resolveManagedQoderPat } from './credential.ts'
 import type { QoderEndpointScope, QoderRegion } from '../qoder/region.ts'
 import { QoderLlmError } from '../qoder/errors.ts'
 import { QoderRequestError } from './request-error.ts'
@@ -41,7 +41,7 @@ import { bindQoderSettings, qoderSettingsNamespace } from './settings.ts'
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import { createQoderRpcHandler } from './rpc-handler.ts'
 import { registerQoderRpc } from './rpc.ts'
-import { QoderBrowserAuthorizationManager, browserAuthorizationKey, type QoderAuthorizationTarget } from './browser-authorization.ts'
+import { QoderBrowserAuthorizationManager, browserAuthorizationKey, legacyBrowserAuthorizationKey, type QoderAuthorizationTarget } from './browser-authorization.ts'
 import { accountDescriptor, accountScope, accountUsesVpc, legacyScope } from './accounts.ts'
 import { accountPatRef, accountProviderId, isQoderAccountId, type QoderAccountDescriptor } from './credential-contract.ts'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
@@ -272,7 +272,7 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
       // would address a 404 there. Force the legacy (gateway) transport.
       modelTransport: vpc ? 'legacy' : shared.modelTransport,
     }
-    const accountTarget = targetOf(descriptor)
+    const accountTarget = targetOf(descriptor, descriptor.id === legacyAccountId)
     // Re-announce this account's route; defined before the catalog can call it.
     let announce: (route: string) => void = () => {}
     // Every transport knob must reach the transport: omitting them silently falls
@@ -355,7 +355,10 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
     // Decide which slots survive first, so a replaced slot's route is released
     // before its successor tries to claim the same provider id.
     const wanted = new Map<string, { descriptor: QoderAccountDescriptor; scope: QoderEndpointScope; vpc: boolean }>()
-    if (accounts.length === 0) {
+    // Only an omitted `accounts` field means the historical single-account
+    // layout. An explicit `accounts: []` means the operator removed every
+    // account, so no legacy route may be resurrected from stale credentials.
+    if (value.accounts === undefined) {
       const scope = legacyScope(value)
       wanted.set(legacyAccountId, {
         descriptor: {
@@ -597,14 +600,14 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
       // A card may outlive its account, so an unknown id is a refusal rather than a
       // request served by whichever account happens to be active.
       if (slot === undefined) throw new QoderRequestError('Unknown Qoder account.')
-      return targetOf(slot.descriptor)
+      return targetOf(slot.descriptor, slot.descriptor.id === legacyAccountId)
     }
     const slot = slots.get(legacyAccountId) ?? [...slots.values()][0]
-    if (slot === undefined) return { id: legacyAccountId, region, legacy: true }
+    if (slot === undefined) throw new QoderRequestError('No Qoder account is configured.')
     // Without an account id the request addresses the single configured account, so
     // a region that disagrees with it is a stale card rather than a real request.
     if (slot.scope.region !== region && slots.size === 1) throw new QoderRequestError('The configured Qoder account serves a different region.')
-    return targetOf(slot.descriptor)
+    return targetOf(slot.descriptor, slot.descriptor.id === legacyAccountId)
   }
 
   /** Account list plus schedule, for the settings card. */
@@ -760,7 +763,8 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
       if (persistAccounts === undefined) throw new QoderRequestError('Qoder settings are not writable in this profile.')
       const accounts = current().accounts ?? []
       if (!accounts.some(account => account.id === id)) throw new QoderRequestError('Unknown Qoder account.')
-      await persistAccounts(accounts.filter(account => account.id !== id))
+      const remaining = accounts.filter(account => account.id !== id)
+      await persistAccounts(remaining)
       // The credential is removed only after the account is gone, so a failed write
       // never leaves a live account without its token.
       try { await ctx.credentials.unset(credentialRef(accountPatRef(id))) } catch (error) {
@@ -770,6 +774,18 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
       // account that reuses this id in as the previous tenant.
       try { await ctx.credentials.deleteRecord(browserAuthorizationKey(id)) } catch (error) {
         logger?.warn?.('[Qoder] Account removed but its authorization record could not be cleared', redactLogValue(error))
+      }
+      if (remaining.length === 0) {
+        // The explicit empty list ends account management; drop the historical
+        // single-account credentials too so no stale identity survives the removal.
+        try { await ctx.credentials.unset(managedQoderCredentialRef) } catch (error) {
+          logger?.warn?.('[Qoder] Last account removed but the legacy PAT could not be cleared', redactLogValue(error))
+        }
+        for (const region of ['global', 'china'] as const) {
+          try { await ctx.credentials.deleteRecord(legacyBrowserAuthorizationKey(region)) } catch (error) {
+            logger?.warn?.('[Qoder] Last account removed but a legacy authorization record could not be cleared', redactLogValue(error))
+          }
+        }
       }
     },
     /** Validate one account's PAT against its deployment, then store it. */

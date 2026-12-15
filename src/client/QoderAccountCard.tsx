@@ -52,6 +52,7 @@ export function QoderAccountCard(props: QoderAccountCardProps) {
   // One tab per configured account: the page used to describe whichever account the
   // legacy region slot happened to be, which hid the second account entirely.
   const [accounts, setAccounts] = useState<readonly AccountTab[]>([])
+  const [accountsLoaded, setAccountsLoaded] = useState(false)
   const [selectedId, setSelectedId] = useState<string>()
 
   useEffect(() => {
@@ -63,6 +64,7 @@ export function QoderAccountCard(props: QoderAccountCardProps) {
         const result = await read()
         if (!active || !result.ok) return
         setAccounts(result.value)
+        setAccountsLoaded(true)
         setSelectedId(current => current ?? result.value[0]?.id)
       } catch {
         // A failed read leaves the page on its single-account layout.
@@ -70,6 +72,14 @@ export function QoderAccountCard(props: QoderAccountCardProps) {
     })()
     return () => { active = false }
   }, [props.operations])
+
+  if (accountsLoaded && accounts.length === 0) {
+    return <section className={css.credential} aria-label={props.t('accountTitle')}>
+      <div className={css.accountSection}>
+        <div className={css.accountEmptyText}>{props.t('noAccountsHint')}</div>
+      </div>
+    </section>
+  }
 
   const selected = accounts.find(account => account.id === selectedId)
   const card = <RegionAccountCard

@@ -27,7 +27,7 @@ import type { QoderCatalogModel } from '../src/qoder/catalog.ts'
 import { QoderLlmError } from '../src/qoder/errors.ts'
 import { QoderAdapter } from '../src/dsh/adapter.ts'
 import { DefaultQoderTransport } from '../src/qoder/transport/default-transport.ts'
-import { browserAuthorizationKey } from '../src/dsh/browser-authorization.ts'
+import { browserAuthorizationKey, legacyBrowserAuthorizationKey } from '../src/dsh/browser-authorization.ts'
 import { managedQoderCredentialRef } from '../src/dsh/credential.ts'
 import { qoderRpcPath, type QoderJsonRpcEndpoint, type QoderRpcInput, type QoderRpcOutput, type QoderRpcResult } from '../src/dsh/rpc-channel.ts'
 
@@ -221,6 +221,8 @@ test('package exports the expected plugin surface', () => {
   assert.equal('QoderAdapter' in plugin, false)
   assert.equal('fetchQoderModels' in plugin, false)
   assert.equal('apiKeyEnv' in Config({}), false)
+  assert.equal('accounts' in Config({}), false, 'omitted accounts keeps the legacy single-account mode')
+  assert.deepEqual(Config({ accounts: [] }).accounts, [], 'explicit empty accounts means no accounts')
 })
 
 test('apply registers a valid adapter with the real DSH runtime', async () => {
@@ -1360,8 +1362,8 @@ test('Qoder intercepts searches with a real host configured for another search p
   } finally { await ctx.fiber.dispose() }
 })
 
-/** Apply the plugin with two china accounts and return the RPC caller. */
-async function multiAccountFixture(t: TestContext) {
+/** Apply the plugin with the given config and return the RPC caller. */
+async function pluginFixture(t: TestContext, config: plugin.Config) {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(TestCredentials)
@@ -1375,14 +1377,7 @@ async function multiAccountFixture(t: TestContext) {
   const settings = ctx.settings as unknown as MemorySettings
   // A volatile Config rejects function-valued fields, so the live form is bound through
   // the fixture's apply path rather than ctx.plugin.
-  applyWithSettings(ctx, {
-    region: 'china',
-    accounts: [
-      { id: 'acme', label: 'Enterprise', region: 'china', vpcInstance: 'acme', kind: 'enterprise', enabled: true },
-      { id: 'personal', label: 'Personal', region: 'china', kind: 'personal', enabled: true },
-    ],
-    modelsByRegion: { china: [{ id: 'auto', name: 'Auto' }, { id: 'other', name: 'Other' }] },
-  } as plugin.Config)
+  applyWithSettings(ctx, config)
   const call = async (endpoint: string, data: unknown) => {
     const path = `/api/qoder-subscription/${endpoint}`
     const route = routes.get(path)
@@ -1391,6 +1386,18 @@ async function multiAccountFixture(t: TestContext) {
   }
   t.after(() => ctx.fiber.dispose())
   return { ctx, call, settings }
+}
+
+/** Apply the plugin with two china accounts and return the RPC caller. */
+async function multiAccountFixture(t: TestContext) {
+  return await pluginFixture(t, {
+    region: 'china',
+    accounts: [
+      { id: 'acme', label: 'Enterprise', region: 'china', vpcInstance: 'acme', kind: 'enterprise', enabled: true },
+      { id: 'personal', label: 'Personal', region: 'china', kind: 'personal', enabled: true },
+    ],
+    modelsByRegion: { china: [{ id: 'auto', name: 'Auto' }, { id: 'other', name: 'Other' }] },
+  } as plugin.Config)
 }
 
 test('a catalog refresh writes only the account that asked for it', async t => {
@@ -1419,4 +1426,32 @@ test('removing an account clears its credential and its authorization record', a
   // A leftover browser grant would sign a re-created account in as the old tenant.
   assert.equal(removeRecord.mock.callCount(), 1)
   assert.deepEqual(removeRecord.mock.calls[0].arguments[0], browserAuthorizationKey('personal'))
+})
+
+test('an explicit empty account list does not revive the legacy single-account route', async t => {
+  const { ctx, call } = await pluginFixture(t, {
+    region: 'china',
+    accounts: [],
+    modelsByRegion: { china: [{ id: 'auto', name: 'Auto' }] },
+  } as plugin.Config)
+  assert.deepEqual(ctx.llm.listProviders().map(provider => provider.id), [])
+  const accounts = await call('accounts', {})
+  assert.equal(accounts.ok, true, JSON.stringify(accounts))
+  assert.deepEqual(accounts.value.accounts, [])
+  const authorization = await call('authorization', { region: 'china' })
+  assert.equal(authorization.ok, false)
+  assert.equal(authorization.error.code, 'INVALID_REQUEST')
+})
+
+test('removing the last account also clears legacy single-account credentials', async t => {
+  const { ctx, call } = await multiAccountFixture(t)
+  const unset = t.mock.method(ctx.credentials, 'unset', async () => {})
+  const removeRecord = t.mock.method(ctx.credentials, 'deleteRecord', async () => {})
+  assert.equal((await call('removeAccount', { id: 'acme' })).ok, true)
+  const result = await call('removeAccount', { id: 'personal' })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.ok(unset.mock.calls.some(call => String(call.arguments[0]) === 'QODER_MANAGED_CREDENTIAL'))
+  assert.ok(removeRecord.mock.calls.some(call => String(call.arguments[0]) === String(legacyBrowserAuthorizationKey('china'))))
+  const accounts = await call('accounts', {})
+  assert.deepEqual(accounts.value.accounts, [])
 })

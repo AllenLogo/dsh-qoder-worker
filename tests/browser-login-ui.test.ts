@@ -199,6 +199,16 @@ test('the unified card exposes regions immediately, saves on selection and keys 
   ui.unmount()
 })
 
+test('an account-managed card with zero accounts does not show the legacy region login block', async () => {
+  const f = fixture()
+  const ui = await mountBrowserLogin(f.operations, { card: true,
+    snapshot: () => ({ status: 'ready', writable: true, value: { region: 'global', accounts: [] }, base: {}, user: {}, revision: 0 }),
+  })
+  assert.equal(nodes(ui.tree()).filter(node => node.props.role === 'radio').length, 0)
+  assert.doesNotMatch(ui.text(), /Sign in with Qoder/)
+  ui.unmount()
+})
+
 test('failed region writes retain the previous region and show a retry message', async () => {
   const f = fixture()
   const ui = await mountBrowserLogin(f.operations, { card: true, storeRegion: async () => accepted(false) })

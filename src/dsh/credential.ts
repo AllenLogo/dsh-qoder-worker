@@ -24,8 +24,10 @@ export interface QoderPatSource {
  * Ambient environment layers are intentionally unsupported: an environment value
  * cannot be attributed to one of several accounts, and reading it for whichever
  * account happens to be asking would send one tenant's token to another's host.
- * The legacy reference is still honoured for configurations created before
- * accounts existed, so an upgrade does not silently sign the user out.
+ * A named account reads only its own reference. The legacy single-account
+ * reference is read only for the historical legacy slot, never as an implicit
+ * fallback for a named account: deleting an account must not let a stale legacy
+ * PAT authorize its route.
  */
 export async function resolveManagedQoderPat(
   credentials: CredentialProvider,
@@ -35,7 +37,7 @@ export async function resolveManagedQoderPat(
     ? [managedQoderCredentialRef]
     : source === undefined
       ? [managedQoderCredentialRef]
-      : [managedQoderAccountRef(source.id), managedQoderCredentialRef]
+      : [managedQoderAccountRef(source.id)]
   for (const ref of refs) {
     const hit = await credentials.resolve(ref)
     if (hit === undefined || isEnvironmentCredentialSource(hit.source)) continue

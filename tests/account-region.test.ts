@@ -28,7 +28,7 @@ function text(value: unknown): string {
 }
 
 /** Stateful render harness exercising the card's effects, keyed remounts and cleanup. */
-async function mountCard(describe = async (): Promise<QoderCredentialStatus> => ({ configured: true, writable: true })) {
+async function mountCard(describe = async (): Promise<QoderCredentialStatus> => ({ configured: true, writable: true }), accounts?: readonly { id: string; label: string; region: QoderRegion; kind: 'enterprise' | 'personal'; enabled: boolean }[]) {
   const filename = new URL('../src/client/QoderAccountCard.tsx', import.meta.url)
   const source = ts.transpileModule(await readFile(filename, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
@@ -95,6 +95,7 @@ async function mountCard(describe = async (): Promise<QoderCredentialStatus> => 
       requests.push({ region, force, result })
       return result.promise
     },
+    ...(accounts === undefined ? {} : { getAccounts: async () => ({ ok: true as const, value: accounts }) }),
   }
   const unmount = () => {
     instance.mounted = false
@@ -323,4 +324,64 @@ test('quota displays dedicated resource packages without reported balances', asy
   assert.match(card.text(), /Model access.*quotaModelFamilies sonus/)
   assert.doesNotMatch(card.text(), /noQuota|userQuotaTitle|quotaRemaining/)
   card.unmount()
+})
+
+test('account card with zero configured accounts shows a guidance message instead of stale account data', async () => {
+  const filename = new URL('../src/client/QoderAccountCard.tsx', import.meta.url)
+  const source = ts.transpileModule(await readFile(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+  }).outputText
+  const require = createRequire(filename)
+  interface Cell { value?: unknown; deps?: readonly unknown[]; cleanup?: () => void }
+  const cells: Cell[] = []
+  let cursor = 0
+  let dirty = true
+  let output: unknown
+  let effects: Array<() => void> = []
+  const next = (): Cell => cells[cursor++] ?? (cells[cursor - 1] = {})
+  const same = (a: readonly unknown[] | undefined, b: readonly unknown[]) => a?.length === b.length && b.every((value, i) => Object.is(value, a[i]))
+  const hooks = {
+    useState(initial: unknown) {
+      const cell = next()
+      if (!('value' in cell)) cell.value = initial
+      return [cell.value, (value: unknown) => { if (!Object.is(value, cell.value)) { cell.value = value; dirty = true } }]
+    },
+    useRef(initial: unknown) { const cell = next(); return cell.value ?? (cell.value = { current: initial }) },
+    useCallback(callback: unknown, deps: readonly unknown[]) {
+      const cell = next()
+      if (!same(cell.deps, deps)) { cell.value = callback; cell.deps = deps }
+      return cell.value
+    },
+    useEffect(create: () => void | (() => void), deps: readonly unknown[]) {
+      const cell = next()
+      if (!same(cell.deps, deps)) { cell.deps = deps; effects.push(() => { cell.cleanup?.(); cell.cleanup = create() || undefined }) }
+    },
+    useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
+  }
+  const exports: Record<string, (props: object) => VNode> = {}
+  runInNewContext(source, { exports, require: (id: string) => id === 'react' ? hooks
+    : id.endsWith('.css') ? { __esModule: true, default: new Proxy({}, { get: (_, prop) => String(prop) }) }
+    : id.endsWith('/QoderModelCatalog.tsx') || id.endsWith('/QoderFeatureSettings.tsx') ? { QoderModelCatalog: () => null, QoderFeatureSettings: () => null }
+      : require(id) })
+  const operations = {
+    describe: async () => success({ configured: false, writable: false }),
+    subscribe: () => () => {},
+    subscribeModels: () => () => {},
+    getModelSnapshot: () => ({ status: 'ready', value: {}, base: {}, user: {}, revision: 0, writable: true, mode: 'host' }),
+    getAccount: async () => undefined,
+    getAccounts: async () => ({ ok: true as const, value: [] }),
+  }
+  const render = () => {
+    dirty = false; cursor = 0; effects = []
+    const child = exports.QoderAccountCard({
+      operations,
+      t: (copy: string, values?: Record<string, string | number>) => [copy, ...Object.values(values ?? {})].join(' '),
+      activeLocale: () => 'en',
+    })
+    output = child
+    for (const run of effects) run()
+  }
+  render()
+  for (let tick = 0; tick < 12; tick++) { await Promise.resolve(); if (dirty) render() }
+  assert.match(text(output), /noAccountsHint/)
 })

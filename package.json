@@ -1,7 +1,7 @@
 {
   "name": "dsh-qoder-worker",
   "description": "Use your Qoder subscription in DeepSeek Harness (DSH)",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "AllenLogo",
   "publishConfig": {
     "access": "public"

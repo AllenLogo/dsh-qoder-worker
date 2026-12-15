@@ -20,8 +20,8 @@
 1. **端点按账号解析**，不是全局开关：企业租户 PAT 在 VPC 域交换、个人 PAT 在公网域交换，二者不能混用同一端点。
 2. **企业 VPC 强制 `legacy` 模型传输**：VPC 上 `/model/v1/chat/completions` 路由不可用。
 3. **`region` 语义升级为 `QoderRegionArg`**（`region` 或 `{region, vpcInstance}`）。`machine-id` 路径、`session_type` 仍取纯 region，用 `regionOf()`。
-4. **凭证按账号分引用**：`QODER_PAT_<ID>`；旧 `QODER_MANAGED_CREDENTIAL` 仍可读（legacy 账号）。
-5. **browser grant 按账号 id 存 record**（`qoder-worker/<accountId>`），旧的 `qoder-worker/<region>` 仍可读。
+4. **凭证按账号分引用**：`QODER_PAT_<ID>`；仅当 `accounts` 字段完全省略（旧版单账号配置）时才读取 `QODER_MANAGED_CREDENTIAL`，显式 `accounts: []` 表示无账号并会在删除最后一个账号时清理旧单账号凭据。
+5. **browser grant 按账号 id 存 record**（`qoder-worker/<accountId>`），旧配置仅在 `accounts` 省略时读取 `qoder-worker/<region>`。
 6. **账号重建顺序**：先释放旧 slot 的 route，再建新 slot，否则 `DUPLICATE_ADAPTER`。
 7. **新 adapter 必须 `detachHistory()`**（仅当替换了不同部署时），否则区域切换后沿用旧上下文档位。
 8. **`imageCapability` 不得进入 `discoveredMetadataKeys`**，否则每次刷新目录都会抹掉手动选择。
