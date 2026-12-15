@@ -172,28 +172,43 @@ export function QoderAccountsPanel({ rpc, t, credentials, authorization, signIn 
       <div className={css.editor}>
         <label className={css.label}>{t('accountIdLabel')}
           <input className={css.input} value={draft.id} placeholder="work" disabled={busy}
-            onChange={event => setDraft(current => ({ ...current, id: event.currentTarget.value }))} />
+            onChange={event => {
+              const value = event.currentTarget.value
+              setDraft(current => ({ ...current, id: value }))
+            }} />
         </label>
         <p className={css.featureHint}>{t('accountIdHint')}</p>
         <label className={css.label}>{t('accountLabelLabel')}
           <input className={css.input} value={draft.label} placeholder="Qoder 工作号" disabled={busy}
-            onChange={event => setDraft(current => ({ ...current, label: event.currentTarget.value }))} />
+            onChange={event => {
+              const value = event.currentTarget.value
+              setDraft(current => ({ ...current, label: value }))
+            }} />
         </label>
         <label className={css.label}>{t('regionLabel')}
           <select className={css.input} value={draft.region} disabled={busy}
-            onChange={event => setDraft(current => ({ ...current, region: event.currentTarget.value === 'global' ? 'global' : 'china' }))}>
+            onChange={event => {
+              const value = event.currentTarget.value
+              setDraft(current => ({ ...current, region: value === 'global' ? 'global' : 'china' }))
+            }}>
             <option value="china">{t('regionChina')}</option>
             <option value="global">{t('regionGlobal')}</option>
           </select>
         </label>
         <label className={css.label}>{t('accountVpcLabel')}
           <input className={css.input} value={draft.vpcInstance} placeholder="acme" disabled={busy}
-            onChange={event => setDraft(current => ({ ...current, vpcInstance: event.currentTarget.value }))} />
+            onChange={event => {
+              const value = event.currentTarget.value
+              setDraft(current => ({ ...current, vpcInstance: value }))
+            }} />
         </label>
         <p className={css.featureHint}>{t('accountVpcHint')}</p>
         <label className={css.label}>{t('accountPatLabel')}
           <input className={css.input} type="password" value={draft.pat} placeholder="pt-..." disabled={busy}
-            onChange={event => setDraft(current => ({ ...current, pat: event.currentTarget.value }))} />
+            onChange={event => {
+              const value = event.currentTarget.value
+              setDraft(current => ({ ...current, pat: value }))
+            }} />
         </label>
         <p className={css.featureHint}>{t('accountPatHint')}</p>
         <div className={css.actions}>
