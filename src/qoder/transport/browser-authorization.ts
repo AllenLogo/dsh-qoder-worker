@@ -54,7 +54,9 @@ export class QoderBrowserAuthorization implements QoderAuthorizationTransport {
     )
     const query = new URLSearchParams({ challenge, challenge_method: 'S256', nonce, machine_id: machineID,
       client_id: 'e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb', ...machineIdentityParams(machineIdentity) })
-    const origin = this.options.region === 'china' ? 'https://qoder.cn' : 'https://qoder.com'
+    // VPC accounts carry an account scope, so the login page follows the
+    // resolved deployment origin: public Global, public China, or the tenant host.
+    const origin = resolveQoderEndpoints(this.options.region).loginOrigin
     return {
       url: `${origin}/device/selectAccounts?${query}`, expiresAt,
       complete: async () => {
@@ -100,7 +102,7 @@ export class QoderBrowserAuthorization implements QoderAuthorizationTransport {
   }
 
   async refresh(grant: QoderBrowserGrant, signal?: AbortSignal, rejectedToken?: string): Promise<QoderBrowserGrant> {
-    if (grant.region !== this.options.region) throw new QoderLlmError('Qoder authorization region mismatch.', 'AUTH')
+    if (grant.region !== regionOf(this.options.region)) throw new QoderLlmError('Qoder authorization region mismatch.', 'AUTH')
     const forced = rejectedToken !== undefined && rejectedToken === grant.credentials.authToken
     if (!forced && grant.expiresAt > Date.now() + 300_000) return grant
     if (grant.refreshExpiresAt !== undefined && grant.refreshExpiresAt <= Date.now()) {

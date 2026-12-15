@@ -114,6 +114,53 @@ test('browser device flow binds PKCE to the website, polls 404, verifies identit
   }
 })
 
+test('enterprise VPC browser sign-in uses the tenant login page and API hosts', async () => {
+  const scope = { region: 'china', vpcInstance: 'hundsun' } as const
+  const seen: string[] = []
+  let polls = 0
+  const authorization = new QoderBrowserAuthorization({
+    region: scope,
+    pollIntervalMs: 1,
+    resolveMachineId: async () => 'vpc-machine',
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input))
+      seen.push(`${url.origin}${url.pathname}`)
+      if (url.pathname.endsWith('/api/v1/deviceToken/poll')) {
+        assert.equal(url.hostname, 'hundsun-openapi.vpc.qoder.com.cn')
+        return ++polls === 1 ? new Response('', { status: 404 })
+          : json({ token: 'vpc-device', refresh_token: 'vpc-refresh', expires_in: 3600, refresh_token_expires_in: 30 * 86400 })
+      }
+      if (url.pathname.endsWith('/api/v1/deviceToken/refresh')) {
+        assert.equal(url.hostname, 'hundsun-openapi.vpc.qoder.com.cn')
+        assert.deepEqual(JSON.parse(String(init?.body)), { refresh_token: 'vpc-refresh', machine_id: 'vpc-machine' })
+        return json({ token: 'vpc-rotated', refresh_token: 'vpc-rotated-refresh', expires_in: 3600 })
+      }
+      assert.equal(url.pathname, '/api/v1/userinfo')
+      assert.equal(url.hostname, 'hundsun-openapi.vpc.qoder.com.cn')
+      return json({ id: 'vpc-user', name: 'VPC subscriber', email: 'vpc@example.test' })
+    }) as typeof fetch,
+  })
+
+  const flow = await authorization.begin(new AbortController().signal)
+  const website = new URL(flow.url)
+  assert.equal(website.origin, 'https://hundsun.vpc.qoder.com.cn')
+  assert.equal(website.pathname, '/device/selectAccounts')
+  assert.equal(website.searchParams.get('machine_id'), 'vpc-machine')
+
+  const signedIn = await flow.complete()
+  assert.equal(signedIn.region, 'china')
+  assert.equal(signedIn.credentials.userID, 'vpc-user')
+  assert.equal(signedIn.credentials.machineID, 'vpc-machine')
+
+  // An unforced refresh of a live grant must not reject the VPC scope as a mismatch.
+  assert.equal(await authorization.refresh(signedIn), signedIn)
+  const rotated = await authorization.refresh(signedIn, undefined, signedIn.credentials.authToken)
+  assert.equal(rotated.credentials.authToken, 'vpc-rotated')
+  assert.equal(rotated.refreshToken, 'vpc-rotated-refresh')
+  assert.ok(seen.includes('https://hundsun-openapi.vpc.qoder.com.cn/api/v1/deviceToken/poll'))
+  assert.ok(seen.includes('https://hundsun-openapi.vpc.qoder.com.cn/api/v1/deviceToken/refresh'))
+})
+
 test('browser refresh keeps the bound machine ID and fills it for an older grant', async () => {
   let resolutions = 0
   const requestIds: string[] = []
