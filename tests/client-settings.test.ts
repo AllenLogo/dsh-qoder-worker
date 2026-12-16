@@ -199,7 +199,7 @@ test('the model label isolates registration failures without leaking subscriptio
   assert.equal(mounted.subscribeRemote.mock.callCount(), 0)
 })
 
-test('the model label slot renders rates in Qoder options and preserves other provider badges', async (t) => {
+test('the model label slot renders rates in every Qoder placement and preserves other provider badges', async (t) => {
   const context = bootstrapContext()
   const slot = 'conversation.input.model.label'
   const plugin = await loadClientPlugin(async input => {
@@ -235,15 +235,24 @@ test('the model label slot renders rates in Qoder options and preserves other pr
   const injected = options.inject()
   const owner = { provider: { id: QODER_PROVIDER_ID, name: 'Qoder' }, selected: true }
   const promo = { id: 'promo', name: 'Promo' }
-  const renderOption = (model: ModelLabelOwner['model']) => {
-    const option = render({ ...injected, ...owner, model, placement: 'option' }) as Option
+  const renderAt = (model: ModelLabelOwner['model'], placement: ModelLabelOwner['placement']) => {
+    const option = render({ ...injected, ...owner, model, placement }) as Option
     return (option.type as (props: Option['props']) => string | ReactElement)(option.props)
   }
+  const renderOption = (model: ModelLabelOwner['model']) => renderAt(model, 'option')
 
   t.after(injected.rates.subscribe(() => {}))
   await nextTurn()
-  assert.equal(render({ ...injected, ...owner, model: promo, placement: 'trigger' }), 'Promo')
-  assert.equal(render({ ...injected, ...owner, model: promo, placement: 'menu' }), 'Promo')
+  // The trigger and root-menu cells carry the same name-and-rate pair as the
+  // option rows, so the selected model shows its multiplier without opening
+  // the picker.
+  for (const placement of ['trigger', 'menu'] as const) {
+    const label = renderAt(promo, placement) as ReactElement
+    assert.equal(label.props.children[0].props.children, 'Promo')
+    const [previous, badge] = label.props.children[1].props.children
+    assert.equal(previous.props.children[1].props.children, '0.5×')
+    assert.equal(badge.props.children, '0.1×')
+  }
   const promotion = renderOption(promo) as ReactElement
   const [, visual] = promotion.props.children
   const [previous, badge] = visual.props.children
@@ -267,6 +276,15 @@ test('the model label slot renders rates in Qoder options and preserves other pr
   assert.equal(badged.props.children[0].props.tone, 'neutral')
   assert.equal(badged.props.children[1].props.children, 'Other Model')
   assert.equal(badged.props.children[2], null)
+
+  // When the host's own badge is the only rate available (the modelRates RPC
+  // has not answered yet), the Qoder row falls back to that badge.
+  const badgeOnly = renderAt(
+    { id: 'badge-only', name: 'Badge Only', badge: { text: '0.4×', tone: 'neutral' } },
+    'option',
+  ) as ReactElement
+  assert.equal(badgeOnly.props.children[1].props.children, 'Badge Only')
+  assert.equal(badgeOnly.props.children[2].props.children, '0.4×')
 })
 
 function modelRatesFixture(settingsReady = true) {

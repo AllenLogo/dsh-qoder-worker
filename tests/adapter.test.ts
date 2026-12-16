@@ -638,3 +638,29 @@ test('request context diagnostics report the serialized tier before sending with
   })
   assert.doesNotMatch(JSON.stringify(details), /Hello|pt-token|jt-token|user-42/)
 })
+
+test('listModels publishes rate badges for standard, promoted, free and unrated models', async () => {
+  const models: QoderCatalogModel[] = [
+    { id: 'standard', name: 'Standard', priceFactor: 0.5 },
+    { id: 'promoted', name: 'Promoted', priceFactor: 0.1, originalPriceFactor: 0.5 },
+    { id: 'free', name: 'Free', isFree: true },
+    { id: 'unrated', name: 'Unrated' },
+  ]
+  const adapter = new QoderAdapter({
+    models,
+    region: () => 'global',
+    resolveTransport: () => ({} as ReturnType<typeof createQoderTransport>),
+    catalog: {
+      refresh: async () => {},
+      models: () => models,
+    } as unknown as import('../src/dsh/catalog-lifecycle.ts').QoderCatalogLifecycle,
+  })
+  // `badge` is provided by newer host catalog types; the local dev dependency
+  // (0.2.0-rc.2) predates it, so read it through an explicit shape.
+  const listed = await adapter.listModels(QODER_PROVIDER_ID) as ReadonlyArray<{ id: string; badge?: { text: unknown; tone: string } }>
+  const byId = new Map(listed.map(model => [model.id, model]))
+  assert.deepEqual(byId.get('standard')?.badge, { text: '0.5×', tone: 'neutral' })
+  assert.deepEqual(byId.get('promoted')?.badge, { text: '0.1×', tone: 'success' })
+  assert.deepEqual(byId.get('free')?.badge, { text: { en: 'Free', zh: '免费' }, tone: 'neutral' })
+  assert.equal(byId.get('unrated')?.badge, undefined)
+})

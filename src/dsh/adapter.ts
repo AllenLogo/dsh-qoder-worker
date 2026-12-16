@@ -15,6 +15,7 @@ import {
   resolveContextTier,
   defaultModels,
   effectiveContextWindow,
+  formatRateFactor,
   type QoderCatalogModel,
 } from '../qoder/catalog.ts'
 import type { QoderRegion } from '../qoder/region.ts'
@@ -55,12 +56,19 @@ export interface QoderAdapterOptions {
 }
 
 function modelInfo(provider: string, model: QoderCatalogModel): LlmModelInfo {
+  const price = model.priceFactor ?? (model.isFree ? 0 : undefined)
+  const original = model.originalPriceFactor
+  const badge = price === undefined ? undefined : {
+    text: price === 0 ? { en: 'Free', zh: '免费' } : `${formatRateFactor(price)}×`,
+    tone: original !== undefined && original > price ? 'success' as const : 'neutral' as const,
+  }
   return {
     provider,
     id: model.id,
     name: model.name,
     description: model.description,
     inputModalities: model.supportsImages === true ? ['text', 'image'] : ['text'],
+    ...badge === undefined ? {} : { badge },
   }
 }
 

@@ -60,9 +60,7 @@ export function isQoderProvider(providerId: string): boolean {
 
 export function QoderModelLabel({ provider, model, placement, rates, quota, t, resolveBadgeText }: ModelLabelProps) {
   if (isQoderProvider(provider.id)) {
-    return placement === 'option'
-      ? <QoderModelOption provider={provider} model={model} rates={rates} quota={quota} t={t} />
-      : model.name
+    return <QoderModelLabelContent provider={provider} model={model} placement={placement} rates={rates} quota={quota} t={t} resolveBadgeText={resolveBadgeText} />
   }
   if (!model.badge) return model.name
   const badge = <Tag className={css.badge} tone={model.badge.tone}>{resolveBadgeText(model.badge.text)}</Tag>
@@ -73,17 +71,31 @@ export function QoderModelLabel({ provider, model, placement, rates, quota, t, r
   </span>
 }
 
-function QoderModelOption({ provider, model, rates, quota, t }: Required<Pick<ModelLabelProps, 'provider' | 'model' | 'rates' | 't'>> & Pick<ModelLabelProps, 'quota'>) {
+function QoderModelLabelContent({ provider, model, placement, rates, quota, t, resolveBadgeText }: Required<Pick<ModelLabelProps, 'provider' | 'model' | 'rates' | 't' | 'resolveBadgeText'>> & Pick<ModelLabelProps, 'quota' | 'placement'>) {
   const source = quota ?? emptyQuota
   const rate = useSyncExternalStore(rates.subscribe, rates.getSnapshot).get(model.id)
   const summary = useSyncExternalStore(source.subscribe, source.getSnapshot).get(provider.id)
   const extras = summary?.models?.get(model.id)
+  // The adapter publishes the same rate as a catalog badge for hosts whose
+  // model-label slot is owned by another plugin; when the RPC rate is not
+  // loaded yet, show that badge rather than dropping the rate entirely.
+  const badge = model.badge
+  const label = rate === undefined && badge !== undefined
+    ? renderBadgeName(model.name, badge, placement, resolveBadgeText)
+    : renderQoderModelRate(rate, t, model.name)
+  if (placement !== 'option') return label
   const rendered = renderQoderModelExtras(extras, summary?.pools, t)
-  // Keep the rate label's own element identity: the extras are appended inside it so
-  // a caller still reads the name-and-rate pair it expects.
-  const label = renderQoderModelRate(rate, t, model.name)
   if (rendered === null) return label
   return <span className={css.label}>{label}{rendered}</span>
+}
+
+function renderBadgeName(name: string, badge: ModelBadge, placement: ModelLabelOwner['placement'], resolveBadgeText: ModelLabelProps['resolveBadgeText']) {
+  const chip = <Tag className={css.badge} tone={badge.tone}>{resolveBadgeText(badge.text)}</Tag>
+  return <span className={css.label}>
+    {placement === 'trigger' ? chip : null}
+    <span className={css.name}>{name}</span>
+    {placement === 'trigger' ? null : chip}
+  </span>
 }
 
 /**
